@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PERFECT POINT | Sala de Equipo</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=Poppins:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="pp-call-shell">
+    <header class="pp-call-header">
+      <div>
+        <span class="pp-badge">PERFECT POINT • SALA INTERNA</span>
+        <h1>Videollamada de Equipo</h1>
+      </div>
+      <div class="pp-room-controls">
+        <input id="roomInput" type="text" placeholder="Código de sala (ej. PP-EQUIPO-INTERNO)" />
+        <button id="joinBtn" class="btn btn-primary">Entrar a sala</button>
+        <button id="copyLinkBtn" class="btn btn-ghost">Copiar enlace</button>
+      </div>
+    </header>
+
+    <section class="pp-stage-grid">
+      <div class="pp-video-card main-stage">
+        <video id="localVideo" autoplay playsinline muted></video>
+        <div class="pp-video-label" id="localLabel">Tú (Cámara apagada)</div>
+      </div>
+
+      <div class="pp-video-card side-stage">
+        <div id="remotePlaceholder" class="pp-placeholder">
+          <p><strong>Sala lista:</strong> <span id="activeRoomLabel">PP-EQUIPO-INTERNO</span></p>
+          <p class="pp-muted">
+            Comparte el enlace de esta sala con tu equipo. Cuando conectes tu servidor de señalización o sala WebRTC/SFU, aquí aparecerá el stream remoto en tiempo real.
+          </p>
+        </div>
+        <video id="remoteVideo" autoplay playsinline style="display:none;"></video>
+      </div>
+    </section>
+
+    <footer class="pp-toolbar">
+      <button id="toggleCamBtn" class="btn">📷 Cámara</button>
+      <button id="toggleMicBtn" class="btn">🎙️ Micrófono</button>
+      <button id="shareScreenBtn" class="btn">🖥️ Compartir pantalla</button>
+      <button id="hangupBtn" class="btn btn-danger">📞 Colgar</button>
+    </footer>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
