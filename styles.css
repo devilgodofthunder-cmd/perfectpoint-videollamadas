@@ -9,11 +9,11 @@ body {
   background: radial-gradient(circle at 50% 0%, #0d2b27 0%, #060909 65%, #000000 100%);
   color: #f8fafc;
   min-height: 100vh;
-  padding: 24px;
+  padding: 20px;
 }
 
 .pp-call-shell {
-  max-width: 1180px;
+  max-width: 1380px;
   margin: 0 auto;
 }
 
@@ -22,12 +22,12 @@ body {
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
   background: rgba(11, 16, 16, 0.92);
   border: 1px solid rgba(16, 245, 210, 0.3);
   border-radius: 16px;
-  padding: 18px 22px;
-  margin-bottom: 20px;
+  padding: 16px 20px;
+  margin-bottom: 16px;
 }
 
 .pp-badge {
@@ -39,7 +39,13 @@ body {
 
 .pp-call-header h1 {
   font-family: "Poppins", sans-serif;
-  font-size: 1.45rem;
+  font-size: 1.35rem;
+  margin-top: 2px;
+}
+
+.pp-submeta {
+  font-size: 0.8rem;
+  color: #94a3b8;
   margin-top: 4px;
 }
 
@@ -54,23 +60,74 @@ body {
   color: #ffffff;
   border: 1px solid rgba(16, 245, 210, 0.35);
   border-radius: 10px;
-  padding: 10px 14px;
-  min-width: 220px;
+  padding: 9px 12px;
+  min-width: 200px;
 }
 
-.pp-stage-grid {
+.pp-workspace-3col {
   display: grid;
-  grid-template-columns: 1.4fr 1fr;
-  gap: 18px;
-  margin-bottom: 20px;
+  grid-template-columns: 290px minmax(0, 1fr) 250px;
+  gap: 16px;
+  align-items: stretch;
+  margin-bottom: 16px;
+}
+
+.pp-side-card {
+  background: rgba(11, 16, 16, 0.94);
+  border: 1px solid rgba(16, 245, 210, 0.25);
+  border-radius: 16px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pp-panel-title {
+  font-weight: 800;
+  font-size: 0.95rem;
+  color: #10f5d2;
+  margin-bottom: 2px;
+}
+
+.pp-label {
+  font-size: 0.75rem;
+  color: #cbd5e1;
+  font-weight: 600;
+}
+
+.pp-input,
+.pp-textarea {
+  width: 100%;
+  background: #070b0b;
+  color: #ffffff;
+  border: 1px solid rgba(16, 245, 210, 0.28);
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-family: inherit;
+  font-size: 0.83rem;
+  resize: vertical;
+}
+
+.pp-status-msg {
+  font-size: 0.75rem;
+  color: #10f5d2;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.pp-center-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .pp-video-card {
   position: relative;
   background: #090e0e;
-  border: 1px solid rgba(16, 245, 210, 0.25);
+  border: 1px solid rgba(16, 245, 210, 0.32);
   border-radius: 16px;
-  min-height: 360px;
+  min-height: 460px;
+  flex: 1;
   overflow: hidden;
   display: flex;
   align-items: center;
@@ -81,39 +138,94 @@ video {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  min-height: 360px;
+  min-height: 460px;
 }
 
 .pp-video-label {
   position: absolute;
   bottom: 12px;
   left: 12px;
-  background: rgba(0, 0, 0, 0.72);
-  border: 1px solid rgba(16, 245, 210, 0.4);
+  background: rgba(0, 0, 0, 0.76);
+  border: 1px solid rgba(16, 245, 210, 0.45);
   padding: 6px 12px;
   border-radius: 999px;
   font-size: 0.82rem;
   font-weight: 600;
 }
 
-.pp-placeholder {
-  padding: 24px;
-  text-align: center;
-  max-width: 380px;
+.pp-reaction-banner {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  background: rgba(11, 45, 41, 0.92);
+  border: 1px solid #10f5d2;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 0.88rem;
+  font-weight: 700;
 }
 
-.pp-muted {
-  color: #94a3b8;
-  font-size: 0.88rem;
-  margin-top: 8px;
-  line-height: 1.45;
+.pp-emoji-bar {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  background: rgba(11, 16, 16, 0.88);
+  border: 1px solid rgba(16, 245, 210, 0.22);
+  border-radius: 12px;
+  padding: 8px;
+}
+
+.emoji-btn {
+  background: #0b2d29;
+  border: 1px solid rgba(16, 245, 210, 0.35);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.emoji-btn:hover {
+  background: #114740;
+}
+
+.pp-chat-feed {
+  flex: 1;
+  min-height: 260px;
+  max-height: 360px;
+  overflow-y: auto;
+  background: #070b0b;
+  border: 1px solid rgba(16, 245, 210, 0.2);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.82rem;
+}
+
+.pp-chat-msg {
+  background: rgba(16, 245, 210, 0.08);
+  border-left: 2px solid #10f5d2;
+  padding: 6px 8px;
+  border-radius: 6px;
+  word-break: break-word;
+}
+
+.pp-chat-form {
+  display: flex;
+  gap: 6px;
+}
+
+.pp-send-btn {
+  padding: 8px 12px !important;
+  font-size: 0.82rem !important;
 }
 
 .pp-toolbar {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .btn {
@@ -121,8 +233,9 @@ video {
   color: #ffffff;
   border: 1px solid #10f5d2;
   border-radius: 10px;
-  padding: 10px 16px;
+  padding: 10px 14px;
   font-weight: 700;
+  font-size: 0.88rem;
   cursor: pointer;
 }
 
@@ -139,8 +252,8 @@ video {
   background: #58111c;
 }
 
-@media (max-width: 820px) {
-  .pp-stage-grid {
+@media (max-width: 1050px) {
+  .pp-workspace-3col {
     grid-template-columns: 1fr;
   }
 }

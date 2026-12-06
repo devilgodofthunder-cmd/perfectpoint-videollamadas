@@ -15,6 +15,7 @@
       <div>
         <span class="pp-badge">PERFECT POINT • SALA INTERNA</span>
         <h1>Videollamada de Equipo</h1>
+        <p class="pp-submeta">Equipo: <strong id="teamNameLabel">General</strong> • Correos del equipo: <span id="teamEmailsLabel">Sin configurar</span></p>
       </div>
       <div class="pp-room-controls">
         <input id="roomInput" type="text" placeholder="Código de sala (ej. PP-EQUIPO-INTERNO)" />
@@ -23,28 +24,62 @@
       </div>
     </header>
 
-    <section class="pp-stage-grid">
-      <div class="pp-video-card main-stage">
-        <video id="localVideo" autoplay playsinline muted></video>
-        <div class="pp-video-label" id="localLabel">Tú (Cámara apagada)</div>
-      </div>
+    <section class="pp-workspace-3col">
+      <!-- 1. IZQUIERDA: NOTAS / MINUTA -->
+      <aside class="pp-side-card pp-notes-panel">
+        <div class="pp-panel-title">📝 Notas y Minuta</div>
+        <label class="pp-label" for="minutaTitulo">Tema / Reunión</label>
+        <input id="minutaTitulo" type="text" class="pp-input" placeholder="Ej. Seguimiento campañas semanales" />
 
-      <div class="pp-video-card side-stage">
-        <div id="remotePlaceholder" class="pp-placeholder">
-          <p><strong>Sala lista:</strong> <span id="activeRoomLabel">PP-EQUIPO-INTERNO</span></p>
-          <p class="pp-muted">
-            Comparte el enlace de esta sala con tu equipo. Cuando conectes tu servidor de señalización o sala WebRTC/SFU, aquí aparecerá el stream remoto en tiempo real.
-          </p>
+        <label class="pp-label" for="minutaNotas">Acuerdos y notas clave</label>
+        <textarea id="minutaNotas" class="pp-textarea" rows="7" placeholder="Escribe puntos tratados, decisiones y acuerdos..."></textarea>
+
+        <label class="pp-label" for="minutaPendientes">Pendientes / Responsables</label>
+        <textarea id="minutaPendientes" class="pp-textarea" rows="3" placeholder="Ej. Revisar presupuesto con Juan..."></textarea>
+
+        <label class="pp-label" for="teamEmailsInput">Correos del equipo (solo este equipo)</label>
+        <input id="teamEmailsInput" type="text" class="pp-input" placeholder="correo1@equipo.com, correo2@equipo.com" />
+
+        <div id="minutaStatus" class="pp-status-msg">La minuta se enviará al equipo al cerrar la llamada.</div>
+      </aside>
+
+      <!-- 2. CENTRO: VISTA PRINCIPAL DE VIDEOLLAMADA -->
+      <section class="pp-center-stage">
+        <div class="pp-video-card main-stage">
+          <video id="localVideo" autoplay playsinline muted></video>
+          <canvas id="blurCanvas" style="display:none;"></canvas>
+          <div id="reactionBanner" class="pp-reaction-banner" style="display:none;"></div>
+          <div class="pp-video-label" id="localLabel">Tú (Cámara apagada)</div>
         </div>
-        <video id="remoteVideo" autoplay playsinline style="display:none;"></video>
-      </div>
+
+        <div class="pp-emoji-bar">
+          <button type="button" class="emoji-btn" data-emoji="👍">👍</button>
+          <button type="button" class="emoji-btn" data-emoji="🔥">🔥</button>
+          <button type="button" class="emoji-btn" data-emoji="👏">👏</button>
+          <button type="button" class="emoji-btn" data-emoji="🎯">🎯</button>
+          <button type="button" class="emoji-btn" data-emoji="💡">💡</button>
+          <button type="button" class="emoji-btn" data-emoji="✅">✅</button>
+        </div>
+      </section>
+
+      <!-- 3. DERECHA: PANEL PEQUEÑO DE CHAT -->
+      <aside class="pp-side-card pp-chat-panel">
+        <div class="pp-panel-title">💬 Chat del equipo</div>
+        <div id="chatMessages" class="pp-chat-feed"></div>
+        <form id="chatForm" class="pp-chat-form">
+          <input id="chatInput" type="text" class="pp-input" placeholder="Mensaje..." autocomplete="off" />
+          <button type="submit" class="btn btn-primary pp-send-btn">Enviar</button>
+        </form>
+      </aside>
     </section>
 
     <footer class="pp-toolbar">
-      <button id="toggleCamBtn" class="btn">📷 Cámara</button>
-      <button id="toggleMicBtn" class="btn">🎙️ Micrófono</button>
+      <button id="toggleCamBtn" class="btn">📷 Cámara: ON</button>
+      <button id="toggleMicBtn" class="btn">🎙️ Micrófono: ON</button>
+      <button id="toggleBlurBtn" class="btn">🌫️ Opacar fondo: OFF</button>
       <button id="shareScreenBtn" class="btn">🖥️ Compartir pantalla</button>
-      <button id="hangupBtn" class="btn btn-danger">📞 Colgar</button>
+      <button id="raiseHandBtn" class="btn">✋ Levantar mano</button>
+      <button id="hangupBtn" class="btn btn-danger">📞 Colgar y enviar minuta</button>
     </footer>
   </main>
 
