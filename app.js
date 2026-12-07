@@ -147,7 +147,6 @@ function renderParticipantsBars() {
   const activePeers = [];
   const lobbyPeers = [];
 
-  // Incluir pares remotos recibidos por señalización
   remotePeers.forEach((peer, pid) => {
     if (pid === clientId) return;
     if ((now - (peer.lastSeen || 0)) > 25000) return;
@@ -159,7 +158,6 @@ function renderParticipantsBars() {
     }
   });
 
-  // Incluir otras pestañas del mismo navegador
   const localMap = readLocalPresenceMap();
   Object.values(localMap).forEach((entry) => {
     if (!entry || entry.clientId === clientId) return;
@@ -640,17 +638,34 @@ joinBtn.addEventListener("click", async () => {
 
 copyLinkBtn.addEventListener("click", async () => {
   const code = getActiveRoomCode();
-  const emailsList = getTeamEmailsList();
   const baseOriginUrl = `${window.location.origin}${window.location.pathname}`;
-  const shareUrl = new URL(baseOriginUrl);
-  shareUrl.searchParams.set("sala", code);
-  shareUrl.searchParams.set("equipo", teamName);
-  shareUrl.searchParams.set("marca", brandName);
+  const shortCleanUrl = `${baseOriginUrl}?sala=${encodeURIComponent(code)}`;
+
+  const fullInviteUrl = new URL(baseOriginUrl);
+  fullInviteUrl.searchParams.set("sala", code);
+  fullInviteUrl.searchParams.set("equipo", teamName);
+  fullInviteUrl.searchParams.set("marca", brandName);
+  const emailsList = getTeamEmailsList();
   if (emailsList.length) {
-    shareUrl.searchParams.set("correos", emailsList.join(","));
+    fullInviteUrl.searchParams.set("correos", emailsList.join(","));
   }
 
-  const invitationText = `Invitación a reunión en PERFECT POINT con ${brandName}\n${shareUrl.toString()}`;
+  let finalLink = shortCleanUrl;
+  try {
+    const resp = await fetch(
+      `https://is.gd/create.php?format=json&url=${encodeURIComponent(fullInviteUrl.toString())}`
+    );
+    if (resp.ok) {
+      const data = await resp.json();
+      if (data && data.shorturl) {
+        finalLink = data.shorturl;
+      }
+    }
+  } catch (_) {
+    finalLink = shortCleanUrl;
+  }
+
+  const invitationText = `perfect point - point grid\n${finalLink}`;
   try {
     await navigator.clipboard.writeText(invitationText);
     copyLinkBtn.textContent = "✅ Copiado";
