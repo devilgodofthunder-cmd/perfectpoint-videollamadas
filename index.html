@@ -13,9 +13,14 @@
   <main class="pp-call-shell">
     <header class="pp-call-header">
       <div>
-        <span class="pp-badge">PERFECT POINT • SALA INTERNA</span>
+        <span class="pp-badge" id="stageBadge">PERFECT POINT • ANTESALA</span>
         <h1>Videollamada de Equipo</h1>
-        <p class="pp-submeta">Equipo: <strong id="teamNameLabel">General</strong> • Correos del equipo: <span id="teamEmailsLabel">Sin configurar</span></p>
+        <p class="pp-submeta">
+          Equipo: <strong id="teamNameLabel">General</strong> •
+          Marca: <strong id="brandNameLabel">PERFECT POINT</strong> •
+          Correos del equipo: <span id="teamEmailsLabel">Sin configurar</span>
+        </p>
+        <p class="pp-submeta" id="pendingMembersBar">Pendientes por entrar: Cargando...</p>
       </div>
       <div class="pp-room-controls">
         <input id="roomInput" type="text" placeholder="Código de sala (ej. PP-EQUIPO-INTERNO)" />
@@ -43,13 +48,13 @@
         <div id="minutaStatus" class="pp-status-msg">La minuta se enviará al equipo al cerrar la llamada.</div>
       </aside>
 
-      <!-- 2. CENTRO: VISTA PRINCIPAL DE VIDEOLLAMADA -->
+      <!-- 2. CENTRO: ANTESALA / VISTA PRINCIPAL DE VIDEOLLAMADA -->
       <section class="pp-center-stage">
         <div class="pp-video-card main-stage">
           <video id="localVideo" autoplay playsinline muted></video>
           <canvas id="blurCanvas" style="display:none;"></canvas>
           <div id="reactionBanner" class="pp-reaction-banner" style="display:none;"></div>
-          <div class="pp-video-label" id="localLabel">Tú (Cámara apagada)</div>
+          <div class="pp-video-label" id="localLabel">Tú (Antesala • Cámara y micrófono apagados)</div>
         </div>
 
         <div class="pp-emoji-bar">
@@ -74,8 +79,8 @@
     </section>
 
     <footer class="pp-toolbar">
-      <button id="toggleCamBtn" class="btn">📷 Cámara: ON</button>
-      <button id="toggleMicBtn" class="btn">🎙️ Micrófono: ON</button>
+      <button id="toggleCamBtn" class="btn">📷 Cámara: OFF</button>
+      <button id="toggleMicBtn" class="btn">🔇 Micrófono: OFF</button>
       <button id="toggleBlurBtn" class="btn">🌫️ Opacar fondo: OFF</button>
       <button id="shareScreenBtn" class="btn">🖥️ Compartir pantalla</button>
       <button id="raiseHandBtn" class="btn">✋ Levantar mano</button>
