@@ -37,9 +37,9 @@ const shareScreenBtn = document.getElementById("shareScreenBtn");
 const raiseHandBtn = document.getElementById("raiseHandBtn");
 const hangupBtn = document.getElementById("hangupBtn");
 
-const initialRoom = (params.get("sala") || "PP-EQUIPO-INTERNO").trim();
+const initialRoom = (params.get("sala") || params.get("s") || "PP-EQUIPO-INTERNO").trim();
 const teamName = (params.get("equipo") || "Equipo Interno").trim();
-const brandName = (params.get("marca") || "PERFECT POINT").trim();
+const brandName = (params.get("marca") || "Point Grid").trim();
 const currentUser = (params.get("usuario") || "Integrante").trim();
 const initialEmails = (params.get("correos") || "").trim();
 const initialIntegrantesParam = (params.get("integrantes") || "").trim();
@@ -61,13 +61,24 @@ let handRaised = false;
 let blurAnimId = null;
 let reactionTimeout = null;
 let channel = null;
-let socket = null;
-let socketReconnectTimer = null;
+let sockets = [];
+let reconnectTimer = null;
 const seenEventIds = new Set();
 const remotePeers = new Map(); // clientId -> { clientId, user, status, lastSeen }
 
+const RELAY_URLS = [
+  "wss://relay.damus.io",
+  "wss://nos.lol",
+  "wss://relay.nostr.band",
+];
+
 function getActiveRoomCode() {
   return (roomInput.value || initialRoom || "PP-EQUIPO-INTERNO").trim();
+}
+
+function getRoomTopicTag() {
+  const clean = getActiveRoomCode().toLowerCase().replace(/[^a-z0-9_-]/g, "");
+  return `pp-sala-${clean || "equipo"}`;
 }
 
 function getTeamEmailsList() {
@@ -149,7 +160,7 @@ function renderParticipantsBars() {
 
   remotePeers.forEach((peer, pid) => {
     if (pid === clientId) return;
-    if ((now - (peer.lastSeen || 0)) > 25000) return;
+    if ((now - (peer.lastSeen || 0)) > 60000) return;
     if (peer.status === "left") return;
     if (peer.status === "in_room") {
       activePeers.push(peer.user || "Integrante");
@@ -161,7 +172,7 @@ function renderParticipantsBars() {
   const localMap = readLocalPresenceMap();
   Object.values(localMap).forEach((entry) => {
     if (!entry || entry.clientId === clientId) return;
-    if ((now - (entry.ts || 0)) > 25000) return;
+    if ((now - (entry.ts || 0)) > 60000) return;
     if (entry.status === "left") return;
     const name = entry.user || "Integrante";
     if (entry.status === "in_room" && !activePeers.includes(name)) {
@@ -413,12 +424,34 @@ function saveChatHistoryItem(msgObj) {
   } catch (_) {}
 }
 
-function sendOverSocket(eventObj) {
-  if (socket && socket.readyState === WebSocket.OPEN) {
-    try {
-      socket.send(JSON.stringify(eventObj));
-    } catch (_) {}
-  }
+function sendOverRelays(eventObj) {
+  const topic = getRoomTopicTag();
+  const payloadStr = JSON.stringify({
+    __pp_room_event: true,
+    topic,
+    ...eventObj,
+  });
+  const createdAt = Math.floor(Date.now() / 1000);
+  const nostrEvent = JSON.stringify([
+    "EVENT",
+    {
+      id: `${Date.now().toString(16)}${Math.random().toString(16).slice(2, 18)}`.padEnd(64, "0").slice(0, 64),
+      pubkey: "0".repeat(64),
+      created_at: createdAt,
+      kind: 1,
+      tags: [["t", topic]],
+      content: payloadStr,
+      sig: "0".repeat(128),
+    },
+  ]);
+
+  sockets.forEach((ws) => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(nostrEvent);
+      } catch (_) {}
+    }
+  });
 }
 
 function publishRoomEvent(payload) {
@@ -427,6 +460,7 @@ function publishRoomEvent(payload) {
     clientId,
     room: getActiveRoomCode(),
     sender: currentUser,
+    status: inRoom ? "in_room" : "lobby",
     ts: Date.now(),
     ...payload,
   };
@@ -446,7 +480,7 @@ function publishRoomEvent(payload) {
     } catch (_) {}
   }
 
-  sendOverSocket(eventObj);
+  sendOverRelays(eventObj);
 }
 
 function handleIncomingRoomEvent(ev) {
@@ -457,11 +491,13 @@ function handleIncomingRoomEvent(ev) {
 
   if (ev.clientId && ev.clientId !== clientId) {
     const prev = remotePeers.get(ev.clientId) || {};
-    const nextStatus = ev.status || prev.status || (ev.type === "chat" || ev.type === "reaction" ? "in_room" : "lobby");
+    const inferredStatus =
+      ev.status ||
+      (ev.type === "chat" || ev.type === "reaction" ? "in_room" : prev.status || "in_room");
     remotePeers.set(ev.clientId, {
       clientId: ev.clientId,
       user: ev.sender || ev.author || prev.user || "Integrante",
-      status: nextStatus,
+      status: inferredStatus,
       lastSeen: Date.now(),
     });
     renderParticipantsBars();
@@ -477,44 +513,55 @@ function handleIncomingRoomEvent(ev) {
   }
 }
 
-function connectSignalingSocket(roomCode) {
-  if (socketReconnectTimer) {
-    clearTimeout(socketReconnectTimer);
-    socketReconnectTimer = null;
+function connectRelays(topic) {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
   }
-  if (socket) {
+  sockets.forEach((ws) => {
     try {
-      socket.onclose = null;
-      socket.close();
+      ws.onclose = null;
+      ws.close();
     } catch (_) {}
-    socket = null;
-  }
+  });
+  sockets = [];
 
-  const wsUrl = `wss://connect.websocket.in/v3/${encodeURIComponent(`pp_sala_${roomCode}`)}?apiKey=demo`;
-  try {
-    const ws = new WebSocket(wsUrl);
-    socket = ws;
+  const sinceTs = Math.floor((Date.now() - 3600000) / 1000);
+  const subId = `sub-${Math.random().toString(36).slice(2, 8)}`;
 
-    ws.onopen = () => {
-      publishRoomEvent({
-        type: "presence",
-        status: inRoom ? "in_room" : "lobby",
-      });
-    };
+  RELAY_URLS.forEach((url) => {
+    try {
+      const ws = new WebSocket(url);
+      sockets.push(ws);
 
-    ws.onmessage = (msgEvent) => {
-      try {
-        const data = JSON.parse(msgEvent.data);
-        handleIncomingRoomEvent(data);
-      } catch (_) {}
-    };
+      ws.onopen = () => {
+        try {
+          ws.send(JSON.stringify(["REQ", subId, { kinds: [1], "#t": [topic], since: sinceTs }]));
+        } catch (_) {}
+        publishRoomEvent({
+          type: "presence",
+          status: inRoom ? "in_room" : "lobby",
+        });
+      };
 
-    ws.onclose = () => {
-      if (getActiveRoomCode() === roomCode) {
-        socketReconnectTimer = setTimeout(() => connectSignalingSocket(roomCode), 4000);
-      }
-    };
-  } catch (_) {}
+      ws.onmessage = (msgEvent) => {
+        try {
+          const frame = JSON.parse(msgEvent.data);
+          if (!Array.isArray(frame) || frame[0] !== "EVENT" || !frame[2]) return;
+          const inner = JSON.parse(frame[2].content || "{}");
+          if (!inner || !inner.__pp_room_event) return;
+          if (inner.topic && inner.topic !== topic) return;
+          handleIncomingRoomEvent(inner);
+        } catch (_) {}
+      };
+
+      ws.onclose = () => {
+        if (!reconnectTimer) {
+          reconnectTimer = setTimeout(() => connectRelays(getRoomTopicTag()), 5000);
+        }
+      };
+    } catch (_) {}
+  });
 }
 
 function initRoomSync() {
@@ -554,7 +601,7 @@ function initRoomSync() {
     }
   });
 
-  connectSignalingSocket(roomCode);
+  connectRelays(getRoomTopicTag());
   writeLocalPresenceStatus(inRoom ? "in_room" : "lobby");
   publishRoomEvent({ type: "presence", status: inRoom ? "in_room" : "lobby" });
 }
@@ -639,33 +686,24 @@ joinBtn.addEventListener("click", async () => {
 copyLinkBtn.addEventListener("click", async () => {
   const code = getActiveRoomCode();
   const baseOriginUrl = `${window.location.origin}${window.location.pathname}`;
-  const shortCleanUrl = `${baseOriginUrl}?sala=${encodeURIComponent(code)}`;
+  const shortInviteUrl = `${baseOriginUrl}?s=${encodeURIComponent(code)}`;
 
-  const fullInviteUrl = new URL(baseOriginUrl);
-  fullInviteUrl.searchParams.set("sala", code);
-  fullInviteUrl.searchParams.set("equipo", teamName);
-  fullInviteUrl.searchParams.set("marca", brandName);
-  const emailsList = getTeamEmailsList();
-  if (emailsList.length) {
-    fullInviteUrl.searchParams.set("correos", emailsList.join(","));
-  }
-
-  let finalLink = shortCleanUrl;
+  let finalLink = shortInviteUrl;
   try {
     const resp = await fetch(
-      `https://is.gd/create.php?format=json&url=${encodeURIComponent(fullInviteUrl.toString())}`
+      `https://tinyurl.com/api-create.php?url=${encodeURIComponent(shortInviteUrl)}`
     );
     if (resp.ok) {
-      const data = await resp.json();
-      if (data && data.shorturl) {
-        finalLink = data.shorturl;
+      const tiny = (await resp.text()).trim();
+      if (/^https?:\/\//i.test(tiny)) {
+        finalLink = tiny;
       }
     }
   } catch (_) {
-    finalLink = shortCleanUrl;
+    finalLink = shortInviteUrl;
   }
 
-  const invitationText = `perfect point - point grid\n${finalLink}`;
+  const invitationText = `PERFECT POINT - Point Grid\n${finalLink}`;
   try {
     await navigator.clipboard.writeText(invitationText);
     copyLinkBtn.textContent = "✅ Copiado";
