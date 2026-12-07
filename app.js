@@ -66,8 +66,8 @@ let mqttSocket = null;
 let mqttPingTimer = null;
 let mqttReconnectTimer = null;
 const seenEventIds = new Set();
-const remotePeers = new Map(); // clientId -> { clientId, user, status, lastSeen }
-const peerConnections = new Map(); // peerId -> { pc, stream, name, makingOffer, ignoreOffer }
+const remotePeers = new Map();
+const peerConnections = new Map();
 
 const RTC_CONFIG = {
   iceServers: [
@@ -588,7 +588,6 @@ function renderChatItem(author, text) {
   chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
-// --- Cliente MQTT ligero sobre WebSocket (sin dependencias externas) ---
 function encodeMqttString(str) {
   const utf8 = new TextEncoder().encode(str);
   const out = new Uint8Array(2 + utf8.length);
