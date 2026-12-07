@@ -37,7 +37,7 @@ const shareScreenBtn = document.getElementById("shareScreenBtn");
 const raiseHandBtn = document.getElementById("raiseHandBtn");
 const hangupBtn = document.getElementById("hangupBtn");
 
-const initialRoom = (params.get("sala") || params.get("s") || "PP-EQUIPO-INTERNO").trim();
+const initialRoom = (params.get("sala") || params.get("s") || params.get("r") || "PP-EQUIPO-INTERNO").trim();
 const teamName = (params.get("equipo") || "Equipo Interno").trim();
 const brandName = (params.get("marca") || "Point Grid").trim();
 const currentUser = (params.get("usuario") || "Integrante").trim();
@@ -61,24 +61,13 @@ let handRaised = false;
 let blurAnimId = null;
 let reactionTimeout = null;
 let channel = null;
-let sockets = [];
+let socket = null;
 let reconnectTimer = null;
 const seenEventIds = new Set();
 const remotePeers = new Map(); // clientId -> { clientId, user, status, lastSeen }
 
-const RELAY_URLS = [
-  "wss://relay.damus.io",
-  "wss://nos.lol",
-  "wss://relay.nostr.band",
-];
-
 function getActiveRoomCode() {
   return (roomInput.value || initialRoom || "PP-EQUIPO-INTERNO").trim();
-}
-
-function getRoomTopicTag() {
-  const clean = getActiveRoomCode().toLowerCase().replace(/[^a-z0-9_-]/g, "");
-  return `pp-sala-${clean || "equipo"}`;
 }
 
 function getTeamEmailsList() {
@@ -160,7 +149,7 @@ function renderParticipantsBars() {
 
   remotePeers.forEach((peer, pid) => {
     if (pid === clientId) return;
-    if ((now - (peer.lastSeen || 0)) > 60000) return;
+    if ((now - (peer.lastSeen || 0)) > 90000) return;
     if (peer.status === "left") return;
     if (peer.status === "in_room") {
       activePeers.push(peer.user || "Integrante");
@@ -172,7 +161,7 @@ function renderParticipantsBars() {
   const localMap = readLocalPresenceMap();
   Object.values(localMap).forEach((entry) => {
     if (!entry || entry.clientId === clientId) return;
-    if ((now - (entry.ts || 0)) > 60000) return;
+    if ((now - (entry.ts || 0)) > 90000) return;
     if (entry.status === "left") return;
     const name = entry.user || "Integrante";
     if (entry.status === "in_room" && !activePeers.includes(name)) {
@@ -424,34 +413,12 @@ function saveChatHistoryItem(msgObj) {
   } catch (_) {}
 }
 
-function sendOverRelays(eventObj) {
-  const topic = getRoomTopicTag();
-  const payloadStr = JSON.stringify({
-    __pp_room_event: true,
-    topic,
-    ...eventObj,
-  });
-  const createdAt = Math.floor(Date.now() / 1000);
-  const nostrEvent = JSON.stringify([
-    "EVENT",
-    {
-      id: `${Date.now().toString(16)}${Math.random().toString(16).slice(2, 18)}`.padEnd(64, "0").slice(0, 64),
-      pubkey: "0".repeat(64),
-      created_at: createdAt,
-      kind: 1,
-      tags: [["t", topic]],
-      content: payloadStr,
-      sig: "0".repeat(128),
-    },
-  ]);
-
-  sockets.forEach((ws) => {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      try {
-        ws.send(nostrEvent);
-      } catch (_) {}
-    }
-  });
+function sendOverSocket(eventObj) {
+  if (socket && socket.readyState === WebSocket.OPEN) {
+    try {
+      socket.send(JSON.stringify(eventObj));
+    } catch (_) {}
+  }
 }
 
 function publishRoomEvent(payload) {
@@ -480,7 +447,7 @@ function publishRoomEvent(payload) {
     } catch (_) {}
   }
 
-  sendOverRelays(eventObj);
+  sendOverSocket(eventObj);
 }
 
 function handleIncomingRoomEvent(ev) {
@@ -513,55 +480,45 @@ function handleIncomingRoomEvent(ev) {
   }
 }
 
-function connectRelays(topic) {
+function connectSocket(roomCode) {
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
-  sockets.forEach((ws) => {
+  if (socket) {
     try {
-      ws.onclose = null;
-      ws.close();
+      socket.onclose = null;
+      socket.close();
     } catch (_) {}
-  });
-  sockets = [];
+    socket = null;
+  }
 
-  const sinceTs = Math.floor((Date.now() - 3600000) / 1000);
-  const subId = `sub-${Math.random().toString(36).slice(2, 8)}`;
+  const slug = encodeURIComponent(roomCode.toLowerCase().replace(/[^a-z0-9_-]/g, "") || "equipo");
+  const wsUrl = `wss://socketsbay.com/wss/v2/1/${slug}/`;
+  try {
+    const ws = new WebSocket(wsUrl);
+    socket = ws;
 
-  RELAY_URLS.forEach((url) => {
-    try {
-      const ws = new WebSocket(url);
-      sockets.push(ws);
+    ws.onopen = () => {
+      publishRoomEvent({
+        type: "presence",
+        status: inRoom ? "in_room" : "lobby",
+      });
+    };
 
-      ws.onopen = () => {
-        try {
-          ws.send(JSON.stringify(["REQ", subId, { kinds: [1], "#t": [topic], since: sinceTs }]));
-        } catch (_) {}
-        publishRoomEvent({
-          type: "presence",
-          status: inRoom ? "in_room" : "lobby",
-        });
-      };
+    ws.onmessage = (msgEvent) => {
+      try {
+        const data = JSON.parse(msgEvent.data);
+        handleIncomingRoomEvent(data);
+      } catch (_) {}
+    };
 
-      ws.onmessage = (msgEvent) => {
-        try {
-          const frame = JSON.parse(msgEvent.data);
-          if (!Array.isArray(frame) || frame[0] !== "EVENT" || !frame[2]) return;
-          const inner = JSON.parse(frame[2].content || "{}");
-          if (!inner || !inner.__pp_room_event) return;
-          if (inner.topic && inner.topic !== topic) return;
-          handleIncomingRoomEvent(inner);
-        } catch (_) {}
-      };
-
-      ws.onclose = () => {
-        if (!reconnectTimer) {
-          reconnectTimer = setTimeout(() => connectRelays(getRoomTopicTag()), 5000);
-        }
-      };
-    } catch (_) {}
-  });
+    ws.onclose = () => {
+      if (getActiveRoomCode() === roomCode && !reconnectTimer) {
+        reconnectTimer = setTimeout(() => connectSocket(roomCode), 4000);
+      }
+    };
+  } catch (_) {}
 }
 
 function initRoomSync() {
@@ -601,7 +558,7 @@ function initRoomSync() {
     }
   });
 
-  connectRelays(getRoomTopicTag());
+  connectSocket(roomCode);
   writeLocalPresenceStatus(inRoom ? "in_room" : "lobby");
   publishRoomEvent({ type: "presence", status: inRoom ? "in_room" : "lobby" });
 }
@@ -686,24 +643,9 @@ joinBtn.addEventListener("click", async () => {
 copyLinkBtn.addEventListener("click", async () => {
   const code = getActiveRoomCode();
   const baseOriginUrl = `${window.location.origin}${window.location.pathname}`;
-  const shortInviteUrl = `${baseOriginUrl}?s=${encodeURIComponent(code)}`;
+  const shortLink = `${baseOriginUrl}?r=${encodeURIComponent(code)}`;
+  const invitationText = `PERFECT POINT - Point Grid\n${shortLink}`;
 
-  let finalLink = shortInviteUrl;
-  try {
-    const resp = await fetch(
-      `https://tinyurl.com/api-create.php?url=${encodeURIComponent(shortInviteUrl)}`
-    );
-    if (resp.ok) {
-      const tiny = (await resp.text()).trim();
-      if (/^https?:\/\//i.test(tiny)) {
-        finalLink = tiny;
-      }
-    }
-  } catch (_) {
-    finalLink = shortInviteUrl;
-  }
-
-  const invitationText = `PERFECT POINT - Point Grid\n${finalLink}`;
   try {
     await navigator.clipboard.writeText(invitationText);
     copyLinkBtn.textContent = "✅ Copiado";
