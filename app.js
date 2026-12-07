@@ -13,6 +13,7 @@ const connectedMembersBar = document.getElementById("connectedMembersBar");
 const pendingMembersBar = document.getElementById("pendingMembersBar");
 const localVideo = document.getElementById("localVideo");
 const blurCanvas = document.getElementById("blurCanvas");
+const remoteVideosGrid = document.getElementById("remoteVideosGrid");
 const pipCamBox = document.getElementById("pipCamBox");
 const pipCamVideo = document.getElementById("pipCamVideo");
 const pipCamTag = document.getElementById("pipCamTag");
@@ -66,8 +67,15 @@ let mqttPingTimer = null;
 let mqttReconnectTimer = null;
 const seenEventIds = new Set();
 const remotePeers = new Map(); // clientId -> { clientId, user, status, lastSeen }
+const peerConnections = new Map(); // peerId -> { pc, stream, name, makingOffer, ignoreOffer }
 
-// Limpiar cualquier historial previo de chat en localStorage para que no persistan sesiones anteriores
+const RTC_CONFIG = {
+  iceServers: [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun1.l.google.com:19302" },
+  ],
+};
+
 try {
   Object.keys(localStorage).forEach((k) => {
     if (k.startsWith("pp_room_chat_") || k.startsWith("pp_room_bus_")) {
@@ -172,6 +180,214 @@ function renderParticipantsBars() {
   pendingMembersBar.textContent = pendingList.length
     ? `Pendientes por entrar: ${pendingList.join(", ")}`
     : `Pendientes por entrar: Ninguno`;
+}
+
+function getOutgoingStream() {
+  if (screenStream && screenStream.getVideoTracks().length) {
+    const out = new MediaStream();
+    screenStream.getVideoTracks().forEach((t) => out.addTrack(t));
+    if (rawCamStream && micEnabled) {
+      rawCamStream.getAudioTracks().forEach((t) => out.addTrack(t));
+    }
+    return out;
+  }
+  if (rawCamStream && (camEnabled || micEnabled)) {
+    const out = new MediaStream();
+    if (camEnabled) {
+      const src = canvasStream || rawCamStream;
+      src.getVideoTracks().forEach((t) => {
+        if (t.enabled) out.addTrack(t);
+      });
+    }
+    if (micEnabled) {
+      rawCamStream.getAudioTracks().forEach((t) => {
+        if (t.enabled) out.addTrack(t);
+      });
+    }
+    return out;
+  }
+  return null;
+}
+
+function renderRemoteVideoCard(peerId, userName, stream) {
+  if (!remoteVideosGrid) return;
+  const cardId = `remote-card-${peerId}`;
+  let card = document.getElementById(cardId);
+  if (!card) {
+    card = document.createElement("div");
+    card.id = cardId;
+    card.className = "pp-remote-card";
+    const vid = document.createElement("video");
+    vid.autoplay = true;
+    vid.playsinline = true;
+    const lbl = document.createElement("div");
+    lbl.className = "pp-remote-label";
+    card.appendChild(vid);
+    card.appendChild(lbl);
+    remoteVideosGrid.appendChild(card);
+  }
+  const vid = card.querySelector("video");
+  const lbl = card.querySelector(".pp-remote-label");
+  if (vid && stream && vid.srcObject !== stream) {
+    vid.srcObject = stream;
+  }
+  if (lbl) {
+    lbl.textContent = `${userName || "Integrante"} (En vivo)`;
+  }
+}
+
+function removeRemoteVideoCard(peerId) {
+  const card = document.getElementById(`remote-card-${peerId}`);
+  if (card) card.remove();
+}
+
+function createOrGetPeerConnection(peerId, peerName = "Integrante") {
+  if (!peerId || peerId === clientId) return null;
+  if (peerConnections.has(peerId)) {
+    const entry = peerConnections.get(peerId);
+    if (peerName) entry.name = peerName;
+    return entry;
+  }
+
+  const pc = new RTCPeerConnection(RTC_CONFIG);
+  const remoteStream = new MediaStream();
+  const entry = {
+    pc,
+    stream: remoteStream,
+    name: peerName,
+    makingOffer: false,
+    ignoreOffer: false,
+  };
+  peerConnections.set(peerId, entry);
+
+  const outStream = getOutgoingStream();
+  if (outStream) {
+    outStream.getTracks().forEach((track) => {
+      pc.addTrack(track, outStream);
+    });
+  }
+
+  pc.ontrack = (ev) => {
+    if (ev.streams && ev.streams[0]) {
+      entry.stream = ev.streams[0];
+      renderRemoteVideoCard(peerId, entry.name, entry.stream);
+    } else if (ev.track) {
+      remoteStream.addTrack(ev.track);
+      renderRemoteVideoCard(peerId, entry.name, remoteStream);
+    }
+  };
+
+  pc.onicecandidate = (ev) => {
+    if (ev.candidate) {
+      publishRoomEvent({
+        type: "webrtc_ice",
+        targetId: peerId,
+        candidate: ev.candidate,
+      });
+    }
+  };
+
+  pc.onnegotiationneeded = async () => {
+    try {
+      entry.makingOffer = true;
+      const offer = await pc.createOffer();
+      if (pc.signalingState !== "stable") return;
+      await pc.setLocalDescription(offer);
+      publishRoomEvent({
+        type: "webrtc_offer",
+        targetId: peerId,
+        sdp: pc.localDescription,
+      });
+    } catch (_) {
+    } finally {
+      entry.makingOffer = false;
+    }
+  };
+
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === "failed" || pc.connectionState === "closed" || pc.connectionState === "disconnected") {
+      removeRemoteVideoCard(peerId);
+    }
+  };
+
+  return entry;
+}
+
+async function syncTracksToAllPeers() {
+  const outStream = getOutgoingStream();
+  for (const [peerId, entry] of peerConnections.entries()) {
+    const { pc } = entry;
+    const senders = pc.getSenders();
+    senders.forEach((s) => {
+      try {
+        pc.removeTrack(s);
+      } catch (_) {}
+    });
+    if (outStream) {
+      outStream.getTracks().forEach((track) => {
+        try {
+          pc.addTrack(track, outStream);
+        } catch (_) {}
+      });
+    }
+    try {
+      entry.makingOffer = true;
+      const offer = await pc.createOffer();
+      if (pc.signalingState === "stable") {
+        await pc.setLocalDescription(offer);
+        publishRoomEvent({
+          type: "webrtc_offer",
+          targetId: peerId,
+          sdp: pc.localDescription,
+        });
+      }
+    } catch (_) {
+    } finally {
+      entry.makingOffer = false;
+    }
+  }
+}
+
+async function handleWebRtcSignal(ev) {
+  if (!ev || ev.targetId !== clientId || !ev.clientId || ev.clientId === clientId) return;
+  const senderName = ev.sender || "Integrante";
+  const entry = createOrGetPeerConnection(ev.clientId, senderName);
+  if (!entry) return;
+  const { pc } = entry;
+  const polite = clientId > ev.clientId;
+
+  try {
+    if (ev.type === "webrtc_offer" && ev.sdp) {
+      const offerCollision = entry.makingOffer || pc.signalingState !== "stable";
+      entry.ignoreOffer = !polite && offerCollision;
+      if (entry.ignoreOffer) return;
+
+      await pc.setRemoteDescription(new RTCSessionDescription(ev.sdp));
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      publishRoomEvent({
+        type: "webrtc_answer",
+        targetId: ev.clientId,
+        sdp: pc.localDescription,
+      });
+    } else if (ev.type === "webrtc_answer" && ev.sdp) {
+      await pc.setRemoteDescription(new RTCSessionDescription(ev.sdp));
+    } else if (ev.type === "webrtc_ice" && ev.candidate) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(ev.candidate));
+      } catch (_) {}
+    }
+  } catch (_) {}
+}
+
+function closeAllPeerConnections() {
+  peerConnections.forEach((entry, pid) => {
+    try {
+      entry.pc.close();
+    } catch (_) {}
+    removeRemoteVideoCard(pid);
+  });
+  peerConnections.clear();
 }
 
 function updatePipCamera() {
@@ -351,6 +567,7 @@ async function ensureMediaReady(wantCam = camEnabled, wantMic = micEnabled) {
   }
 
   updateButtonsUI();
+  await syncTracksToAllPeers();
   return rawCamStream;
 }
 
@@ -395,9 +612,9 @@ function encodeRemainingLength(len) {
 
 function buildMqttConnectPacket(idStr) {
   const proto = encodeMqttString("MQTT");
-  const level = new Uint8Array([4]); // MQTT 3.1.1
-  const flags = new Uint8Array([0x02]); // Clean session
-  const keepAlive = new Uint8Array([0x00, 0x3c]); // 60s
+  const level = new Uint8Array([4]);
+  const flags = new Uint8Array([0x02]);
+  const keepAlive = new Uint8Array([0x00, 0x3c]);
   const cid = encodeMqttString(idStr);
   const bodyLen = proto.length + level.length + flags.length + keepAlive.length + cid.length;
   const rem = encodeRemainingLength(bodyLen);
@@ -512,13 +729,17 @@ function handleIncomingRoomEvent(ev) {
     const prev = remotePeers.get(ev.clientId) || {};
     const inferredStatus =
       ev.status ||
-      (ev.type === "chat" || ev.type === "reaction" ? "in_room" : prev.status || "in_room");
+      (ev.type === "chat" || ev.type === "reaction" || ev.type?.startsWith("webrtc_") ? "in_room" : prev.status || "in_room");
+    const peerName = ev.sender || ev.author || prev.user || "Integrante";
     remotePeers.set(ev.clientId, {
       clientId: ev.clientId,
-      user: ev.sender || ev.author || prev.user || "Integrante",
+      user: peerName,
       status: inferredStatus,
       lastSeen: Date.now(),
     });
+    if (inferredStatus === "in_room" && inRoom) {
+      createOrGetPeerConnection(ev.clientId, peerName);
+    }
     renderParticipantsBars();
   }
 
@@ -527,7 +748,20 @@ function handleIncomingRoomEvent(ev) {
   } else if (ev.type === "reaction") {
     showReaction(ev.emoji || "👍", ev.author || ev.sender || "Integrante");
   } else if (ev.type === "presence") {
+    if (ev.status === "left" && ev.clientId) {
+      remotePeers.delete(ev.clientId);
+      const existing = peerConnections.get(ev.clientId);
+      if (existing) {
+        try {
+          existing.pc.close();
+        } catch (_) {}
+        peerConnections.delete(ev.clientId);
+      }
+      removeRemoteVideoCard(ev.clientId);
+    }
     renderParticipantsBars();
+  } else if (ev.type && ev.type.startsWith("webrtc_")) {
+    handleWebRtcSignal(ev);
   }
 }
 
@@ -563,7 +797,7 @@ function connectMqttBroker() {
       });
       mqttPingTimer = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
-          ws.send(new Uint8Array([0xc0, 0x00])); // PINGREQ
+          ws.send(new Uint8Array([0xc0, 0x00]));
         }
       }, 25000);
     };
@@ -597,6 +831,7 @@ function initRoomSync() {
     } catch (_) {}
   }
 
+  closeAllPeerConnections();
   remotePeers.clear();
   chatMessages.innerHTML = "";
   const roomCode = getActiveRoomCode();
@@ -676,6 +911,11 @@ joinBtn.addEventListener("click", async () => {
   roomInput.value = code;
   inRoom = true;
   publishRoomEvent({ type: "presence", status: "in_room" });
+  remotePeers.forEach((peer, pid) => {
+    if (pid !== clientId && peer.status === "in_room") {
+      createOrGetPeerConnection(pid, peer.user);
+    }
+  });
   if (camEnabled || micEnabled) {
     try {
       await ensureMediaReady(camEnabled, micEnabled);
@@ -719,6 +959,7 @@ toggleCamBtn.addEventListener("click", async () => {
         localVideo.srcObject = null;
       }
       updateButtonsUI();
+      await syncTracksToAllPeers();
     }
   } catch (err) {
     alert("Error al cambiar cámara: " + err.message);
@@ -737,6 +978,7 @@ toggleMicBtn.addEventListener("click", async () => {
         if (audioTrack) audioTrack.enabled = false;
       }
       updateButtonsUI();
+      await syncTracksToAllPeers();
     }
   } catch (err) {
     alert("Error al cambiar micrófono: " + err.message);
@@ -762,6 +1004,7 @@ toggleBlurBtn.addEventListener("click", async () => {
     }
   }
   updateButtonsUI();
+  await syncTracksToAllPeers();
 });
 
 shareScreenBtn.addEventListener("click", async () => {
@@ -778,6 +1021,7 @@ shareScreenBtn.addEventListener("click", async () => {
       localVideo.srcObject = null;
     }
     updateButtonsUI();
+    await syncTracksToAllPeers();
     return;
   }
 
@@ -786,8 +1030,9 @@ shareScreenBtn.addEventListener("click", async () => {
     stopBlurLoop();
     localVideo.srcObject = screenStream;
     updateButtonsUI();
+    await syncTracksToAllPeers();
 
-    screenStream.getVideoTracks()[0].onended = () => {
+    screenStream.getVideoTracks()[0].onended = async () => {
       screenStream = null;
       if (rawCamStream && camEnabled) {
         if (blurEnabled) {
@@ -799,6 +1044,7 @@ shareScreenBtn.addEventListener("click", async () => {
         localVideo.srcObject = null;
       }
       updateButtonsUI();
+      await syncTracksToAllPeers();
     };
   } catch (err) {
     console.warn("Pantalla no compartida:", err);
@@ -837,6 +1083,7 @@ teamEmailsInput.addEventListener("input", syncEmailsDisplay);
 
 hangupBtn.addEventListener("click", async () => {
   stopBlurLoop();
+  closeAllPeerConnections();
   if (rawCamStream) {
     rawCamStream.getTracks().forEach((t) => t.stop());
     rawCamStream = null;
