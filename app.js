@@ -49,7 +49,7 @@ teamNameLabel.textContent = teamName;
 brandNameLabel.textContent = brandName;
 teamEmailsInput.value = initialEmails;
 
-const clientId = `cli-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+const clientId = `pp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 let inRoom = false;
 let rawCamStream = null;
 let canvasStream = null;
@@ -61,13 +61,28 @@ let handRaised = false;
 let blurAnimId = null;
 let reactionTimeout = null;
 let channel = null;
-let socket = null;
-let reconnectTimer = null;
+let mqttSocket = null;
+let mqttPingTimer = null;
+let mqttReconnectTimer = null;
 const seenEventIds = new Set();
 const remotePeers = new Map(); // clientId -> { clientId, user, status, lastSeen }
 
+// Limpiar cualquier historial previo de chat en localStorage para que no persistan sesiones anteriores
+try {
+  Object.keys(localStorage).forEach((k) => {
+    if (k.startsWith("pp_room_chat_") || k.startsWith("pp_room_bus_")) {
+      localStorage.removeItem(k);
+    }
+  });
+} catch (_) {}
+
 function getActiveRoomCode() {
   return (roomInput.value || initialRoom || "PP-EQUIPO-INTERNO").trim();
+}
+
+function getMqttTopic() {
+  const clean = getActiveRoomCode().toLowerCase().replace(/[^a-z0-9_-]/g, "") || "equipo";
+  return `perfectpoint/videollamadas/sala/${clean}`;
 }
 
 function getTeamEmailsList() {
@@ -110,38 +125,6 @@ function getExpectedNamedMembers() {
   return list;
 }
 
-function getPresenceMapKey() {
-  return `pp_room_presence_${encodeURIComponent(getActiveRoomCode())}`;
-}
-
-function getChatStorageKey() {
-  return `pp_room_chat_${encodeURIComponent(getActiveRoomCode())}`;
-}
-
-function readLocalPresenceMap() {
-  try {
-    const raw = localStorage.getItem(getPresenceMapKey());
-    const parsed = raw ? JSON.parse(raw) : {};
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch (_) {
-    return {};
-  }
-}
-
-function writeLocalPresenceStatus(statusText) {
-  const map = readLocalPresenceMap();
-  map[clientId] = {
-    clientId,
-    user: currentUser,
-    status: statusText,
-    ts: Date.now(),
-  };
-  try {
-    localStorage.setItem(getPresenceMapKey(), JSON.stringify(map));
-  } catch (_) {}
-  renderParticipantsBars();
-}
-
 function renderParticipantsBars() {
   const now = Date.now();
   const activePeers = [];
@@ -149,25 +132,12 @@ function renderParticipantsBars() {
 
   remotePeers.forEach((peer, pid) => {
     if (pid === clientId) return;
-    if ((now - (peer.lastSeen || 0)) > 90000) return;
+    if ((now - (peer.lastSeen || 0)) > 120000) return;
     if (peer.status === "left") return;
     if (peer.status === "in_room") {
       activePeers.push(peer.user || "Integrante");
     } else {
       lobbyPeers.push(`${peer.user || "Integrante"} (antesala)`);
-    }
-  });
-
-  const localMap = readLocalPresenceMap();
-  Object.values(localMap).forEach((entry) => {
-    if (!entry || entry.clientId === clientId) return;
-    if ((now - (entry.ts || 0)) > 90000) return;
-    if (entry.status === "left") return;
-    const name = entry.user || "Integrante";
-    if (entry.status === "in_room" && !activePeers.includes(name)) {
-      activePeers.push(name);
-    } else if (entry.status !== "in_room" && !lobbyPeers.includes(`${name} (antesala)`)) {
-      lobbyPeers.push(`${name} (antesala)`);
     }
   });
 
@@ -401,24 +371,114 @@ function renderChatItem(author, text) {
   chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
-function saveChatHistoryItem(msgObj) {
-  try {
-    const raw = localStorage.getItem(getChatStorageKey());
-    const arr = raw ? JSON.parse(raw) : [];
-    const safeArr = Array.isArray(arr) ? arr : [];
-    if (!safeArr.some((m) => m && m.id === msgObj.id)) {
-      safeArr.push(msgObj);
-      localStorage.setItem(getChatStorageKey(), JSON.stringify(safeArr.slice(-120)));
-    }
-  } catch (_) {}
+// --- Cliente MQTT ligero sobre WebSocket (sin dependencias externas) ---
+function encodeMqttString(str) {
+  const utf8 = new TextEncoder().encode(str);
+  const out = new Uint8Array(2 + utf8.length);
+  out[0] = (utf8.length >> 8) & 0xff;
+  out[1] = utf8.length & 0xff;
+  out.set(utf8, 2);
+  return out;
 }
 
-function sendOverSocket(eventObj) {
-  if (socket && socket.readyState === WebSocket.OPEN) {
-    try {
-      socket.send(JSON.stringify(eventObj));
-    } catch (_) {}
+function encodeRemainingLength(len) {
+  const bytes = [];
+  let x = len;
+  do {
+    let encoded = x % 128;
+    x = Math.floor(x / 128);
+    if (x > 0) encoded = encoded | 128;
+    bytes.push(encoded);
+  } while (x > 0);
+  return new Uint8Array(bytes);
+}
+
+function buildMqttConnectPacket(idStr) {
+  const proto = encodeMqttString("MQTT");
+  const level = new Uint8Array([4]); // MQTT 3.1.1
+  const flags = new Uint8Array([0x02]); // Clean session
+  const keepAlive = new Uint8Array([0x00, 0x3c]); // 60s
+  const cid = encodeMqttString(idStr);
+  const bodyLen = proto.length + level.length + flags.length + keepAlive.length + cid.length;
+  const rem = encodeRemainingLength(bodyLen);
+  const pkt = new Uint8Array(1 + rem.length + bodyLen);
+  pkt[0] = 0x10;
+  pkt.set(rem, 1);
+  let offset = 1 + rem.length;
+  [proto, level, flags, keepAlive, cid].forEach((part) => {
+    pkt.set(part, offset);
+    offset += part.length;
+  });
+  return pkt;
+}
+
+function buildMqttSubscribePacket(topicStr, packetId = 1) {
+  const topicEnc = encodeMqttString(topicStr);
+  const pid = new Uint8Array([(packetId >> 8) & 0xff, packetId & 0xff]);
+  const qos = new Uint8Array([0x00]);
+  const bodyLen = pid.length + topicEnc.length + qos.length;
+  const rem = encodeRemainingLength(bodyLen);
+  const pkt = new Uint8Array(1 + rem.length + bodyLen);
+  pkt[0] = 0x82;
+  pkt.set(rem, 1);
+  let offset = 1 + rem.length;
+  [pid, topicEnc, qos].forEach((part) => {
+    pkt.set(part, offset);
+    offset += part.length;
+  });
+  return pkt;
+}
+
+function buildMqttPublishPacket(topicStr, payloadStr) {
+  const topicEnc = encodeMqttString(topicStr);
+  const payloadBytes = new TextEncoder().encode(payloadStr);
+  const bodyLen = topicEnc.length + payloadBytes.length;
+  const rem = encodeRemainingLength(bodyLen);
+  const pkt = new Uint8Array(1 + rem.length + bodyLen);
+  pkt[0] = 0x30;
+  pkt.set(rem, 1);
+  let offset = 1 + rem.length;
+  pkt.set(topicEnc, offset);
+  offset += topicEnc.length;
+  pkt.set(payloadBytes, offset);
+  return pkt;
+}
+
+function parseMqttPublishPayloads(buf) {
+  const bytes = new Uint8Array(buf);
+  const results = [];
+  let i = 0;
+  while (i < bytes.length) {
+    const type = bytes[i] & 0xf0;
+    i += 1;
+    let remLen = 0;
+    let multiplier = 1;
+    while (i < bytes.length) {
+      const b = bytes[i++];
+      remLen += (b & 127) * multiplier;
+      if ((b & 128) === 0) break;
+      multiplier *= 128;
+    }
+    const endIdx = Math.min(bytes.length, i + remLen);
+    if (type === 0x30 && i + 2 <= endIdx) {
+      const topicLen = (bytes[i] << 8) | bytes[i + 1];
+      const payloadStart = i + 2 + topicLen;
+      if (payloadStart <= endIdx) {
+        const text = new TextDecoder().decode(bytes.slice(payloadStart, endIdx));
+        results.push(text);
+      }
+    }
+    i = endIdx;
   }
+  return results;
+}
+
+function sendOverMqtt(eventObj) {
+  if (!mqttSocket || mqttSocket.readyState !== WebSocket.OPEN) return;
+  try {
+    const pkt = buildMqttPublishPacket(getMqttTopic(), JSON.stringify(eventObj));
+    mqttSocket.send(pkt);
+  } catch (_) {}
 }
 
 function publishRoomEvent(payload) {
@@ -433,21 +493,13 @@ function publishRoomEvent(payload) {
   };
   seenEventIds.add(eventObj.id);
 
-  if (eventObj.type === "chat") {
-    saveChatHistoryItem(eventObj);
-  }
-
-  try {
-    localStorage.setItem(`pp_room_bus_${encodeURIComponent(eventObj.room)}`, JSON.stringify(eventObj));
-  } catch (_) {}
-
   if (channel) {
     try {
       channel.postMessage(eventObj);
     } catch (_) {}
   }
 
-  sendOverSocket(eventObj);
+  sendOverMqtt(eventObj);
 }
 
 function handleIncomingRoomEvent(ev) {
@@ -471,7 +523,6 @@ function handleIncomingRoomEvent(ev) {
   }
 
   if (ev.type === "chat") {
-    saveChatHistoryItem(ev);
     renderChatItem(ev.author || ev.sender || "Integrante", ev.text || "");
   } else if (ev.type === "reaction") {
     showReaction(ev.emoji || "👍", ev.author || ev.sender || "Integrante");
@@ -480,42 +531,60 @@ function handleIncomingRoomEvent(ev) {
   }
 }
 
-function connectSocket(roomCode) {
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
+function connectMqttBroker() {
+  if (mqttReconnectTimer) {
+    clearTimeout(mqttReconnectTimer);
+    mqttReconnectTimer = null;
   }
-  if (socket) {
+  if (mqttPingTimer) {
+    clearInterval(mqttPingTimer);
+    mqttPingTimer = null;
+  }
+  if (mqttSocket) {
     try {
-      socket.onclose = null;
-      socket.close();
+      mqttSocket.onclose = null;
+      mqttSocket.close();
     } catch (_) {}
-    socket = null;
+    mqttSocket = null;
   }
 
-  const slug = encodeURIComponent(roomCode.toLowerCase().replace(/[^a-z0-9_-]/g, "") || "equipo");
-  const wsUrl = `wss://socketsbay.com/wss/v2/1/${slug}/`;
+  const topic = getMqttTopic();
   try {
-    const ws = new WebSocket(wsUrl);
-    socket = ws;
+    const ws = new WebSocket("wss://broker.emqx.io:8084/mqtt", ["mqtt"]);
+    ws.binaryType = "arraybuffer";
+    mqttSocket = ws;
 
     ws.onopen = () => {
+      ws.send(buildMqttConnectPacket(clientId));
+      ws.send(buildMqttSubscribePacket(topic, 1));
       publishRoomEvent({
         type: "presence",
         status: inRoom ? "in_room" : "lobby",
       });
+      mqttPingTimer = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(new Uint8Array([0xc0, 0x00])); // PINGREQ
+        }
+      }, 25000);
     };
 
     ws.onmessage = (msgEvent) => {
-      try {
-        const data = JSON.parse(msgEvent.data);
-        handleIncomingRoomEvent(data);
-      } catch (_) {}
+      if (!(msgEvent.data instanceof ArrayBuffer)) return;
+      const payloads = parseMqttPublishPayloads(msgEvent.data);
+      payloads.forEach((rawText) => {
+        try {
+          handleIncomingRoomEvent(JSON.parse(rawText));
+        } catch (_) {}
+      });
     };
 
     ws.onclose = () => {
-      if (getActiveRoomCode() === roomCode && !reconnectTimer) {
-        reconnectTimer = setTimeout(() => connectSocket(roomCode), 4000);
+      if (mqttPingTimer) {
+        clearInterval(mqttPingTimer);
+        mqttPingTimer = null;
+      }
+      if (!mqttReconnectTimer) {
+        mqttReconnectTimer = setTimeout(() => connectMqttBroker(), 3000);
       }
     };
   } catch (_) {}
@@ -529,37 +598,15 @@ function initRoomSync() {
   }
 
   remotePeers.clear();
-  const roomCode = getActiveRoomCode();
   chatMessages.innerHTML = "";
-  try {
-    const raw = localStorage.getItem(getChatStorageKey());
-    const hist = raw ? JSON.parse(raw) : [];
-    if (Array.isArray(hist)) {
-      hist.forEach((m) => {
-        if (m && m.id) seenEventIds.add(m.id);
-        renderChatItem(m.author || m.sender || "Integrante", m.text || "");
-      });
-    }
-  } catch (_) {}
+  const roomCode = getActiveRoomCode();
 
   if ("BroadcastChannel" in window) {
     channel = new BroadcastChannel(`pp_sala_${roomCode}`);
     channel.onmessage = (e) => handleIncomingRoomEvent(e.data);
   }
 
-  window.addEventListener("storage", (e) => {
-    if (!e.key) return;
-    if (e.key === `pp_room_bus_${encodeURIComponent(getActiveRoomCode())}` && e.newValue) {
-      try {
-        handleIncomingRoomEvent(JSON.parse(e.newValue));
-      } catch (_) {}
-    } else if (e.key === getPresenceMapKey()) {
-      renderParticipantsBars();
-    }
-  });
-
-  connectSocket(roomCode);
-  writeLocalPresenceStatus(inRoom ? "in_room" : "lobby");
+  connectMqttBroker();
   publishRoomEvent({ type: "presence", status: inRoom ? "in_room" : "lobby" });
 }
 
@@ -628,7 +675,6 @@ joinBtn.addEventListener("click", async () => {
   const code = getActiveRoomCode();
   roomInput.value = code;
   inRoom = true;
-  writeLocalPresenceStatus("in_room");
   publishRoomEvent({ type: "presence", status: "in_room" });
   if (camEnabled || micEnabled) {
     try {
@@ -804,7 +850,6 @@ hangupBtn.addEventListener("click", async () => {
   micEnabled = false;
   handRaised = false;
   inRoom = false;
-  writeLocalPresenceStatus("left");
   publishRoomEvent({ type: "presence", status: "left" });
   updateButtonsUI();
   localLabel.textContent = "Llamada finalizada (Desconectado)";
@@ -817,7 +862,6 @@ initRoomSync();
 updateButtonsUI();
 
 setInterval(() => {
-  writeLocalPresenceStatus(inRoom ? "in_room" : "lobby");
   publishRoomEvent({ type: "presence", status: inRoom ? "in_room" : "lobby" });
   renderParticipantsBars();
 }, 8000);
