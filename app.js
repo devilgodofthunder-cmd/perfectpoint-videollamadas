@@ -9,9 +9,13 @@ const teamNameLabel = document.getElementById("teamNameLabel");
 const brandNameLabel = document.getElementById("brandNameLabel");
 const teamEmailsLabel = document.getElementById("teamEmailsLabel");
 const teamEmailsInput = document.getElementById("teamEmailsInput");
+const connectedMembersBar = document.getElementById("connectedMembersBar");
 const pendingMembersBar = document.getElementById("pendingMembersBar");
 const localVideo = document.getElementById("localVideo");
 const blurCanvas = document.getElementById("blurCanvas");
+const pipCamBox = document.getElementById("pipCamBox");
+const pipCamVideo = document.getElementById("pipCamVideo");
+const pipCamTag = document.getElementById("pipCamTag");
 const localLabel = document.getElementById("localLabel");
 const reactionBanner = document.getElementById("reactionBanner");
 
@@ -45,11 +49,11 @@ teamNameLabel.textContent = teamName;
 brandNameLabel.textContent = brandName;
 teamEmailsInput.value = initialEmails;
 
+const clientId = `cli-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 let inRoom = false;
 let rawCamStream = null;
 let canvasStream = null;
 let screenStream = null;
-// Siempre apagados por defecto al entrar a la antesala para que el usuario decida encenderlos
 let camEnabled = false;
 let micEnabled = false;
 let blurEnabled = false;
@@ -57,7 +61,10 @@ let handRaised = false;
 let blurAnimId = null;
 let reactionTimeout = null;
 let channel = null;
+let socket = null;
+let socketReconnectTimer = null;
 const seenEventIds = new Set();
+const remotePeers = new Map(); // clientId -> { clientId, user, status, lastSeen }
 
 function getActiveRoomCode() {
   return (roomInput.value || initialRoom || "PP-EQUIPO-INTERNO").trim();
@@ -86,11 +93,12 @@ function syncEmailsDisplay() {
   teamEmailsLabel.textContent = display;
 }
 
-function getExpectedParticipants() {
+function getExpectedNamedMembers() {
   const list = [];
   const addName = (n) => {
     const clean = String(n || "").trim();
-    if (clean && !list.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+    if (!clean || clean.includes("@")) return;
+    if (!list.some((x) => x.toLowerCase() === clean.toLowerCase())) {
       list.push(clean);
     }
   };
@@ -99,10 +107,6 @@ function getExpectedParticipants() {
   if (initialIntegrantesParam) {
     initialIntegrantesParam.split(",").forEach(addName);
   }
-  getTeamEmailsList().forEach((em) => {
-    const prefix = em.split("@")[0];
-    if (prefix) addName(prefix);
-  });
   return list;
 }
 
@@ -114,7 +118,7 @@ function getChatStorageKey() {
   return `pp_room_chat_${encodeURIComponent(getActiveRoomCode())}`;
 }
 
-function readPresenceMap() {
+function readLocalPresenceMap() {
   try {
     const raw = localStorage.getItem(getPresenceMapKey());
     const parsed = raw ? JSON.parse(raw) : {};
@@ -124,9 +128,10 @@ function readPresenceMap() {
   }
 }
 
-function writePresenceStatus(statusText) {
-  const map = readPresenceMap();
-  map[currentUser] = {
+function writeLocalPresenceStatus(statusText) {
+  const map = readLocalPresenceMap();
+  map[clientId] = {
+    clientId,
     user: currentUser,
     status: statusText,
     ts: Date.now(),
@@ -134,32 +139,134 @@ function writePresenceStatus(statusText) {
   try {
     localStorage.setItem(getPresenceMapKey(), JSON.stringify(map));
   } catch (_) {}
-  renderPendingMembers();
+  renderParticipantsBars();
 }
 
-function renderPendingMembers() {
-  const expected = getExpectedParticipants();
-  const map = readPresenceMap();
+function renderParticipantsBars() {
   const now = Date.now();
+  const activePeers = [];
+  const lobbyPeers = [];
 
-  const joined = [];
-  const pending = [];
-
-  expected.forEach((person) => {
-    const entry = map[person];
-    const activeRecently = entry && entry.status === "in_room" && (now - (entry.ts || 0)) < 120000;
-    if (activeRecently) {
-      joined.push(person);
-    } else if (person.toLowerCase() !== currentUser.toLowerCase()) {
-      pending.push(person);
-    } else if (!inRoom) {
-      pending.push(`${person} (en antesala)`);
+  // Incluir pares remotos recibidos por señalización
+  remotePeers.forEach((peer, pid) => {
+    if (pid === clientId) return;
+    if ((now - (peer.lastSeen || 0)) > 25000) return;
+    if (peer.status === "left") return;
+    if (peer.status === "in_room") {
+      activePeers.push(peer.user || "Integrante");
+    } else {
+      lobbyPeers.push(`${peer.user || "Integrante"} (antesala)`);
     }
   });
 
-  const pendingTxt = pending.length ? pending.join(", ") : "Ninguno (todos los convocados entraron)";
-  const joinedTxt = joined.length ? joined.join(", ") : "Nadie aún";
-  pendingMembersBar.textContent = `Pendientes por entrar: ${pendingTxt} • En sala: ${joinedTxt}`;
+  // Incluir otras pestañas del mismo navegador
+  const localMap = readLocalPresenceMap();
+  Object.values(localMap).forEach((entry) => {
+    if (!entry || entry.clientId === clientId) return;
+    if ((now - (entry.ts || 0)) > 25000) return;
+    if (entry.status === "left") return;
+    const name = entry.user || "Integrante";
+    if (entry.status === "in_room" && !activePeers.includes(name)) {
+      activePeers.push(name);
+    } else if (entry.status !== "in_room" && !lobbyPeers.includes(`${name} (antesala)`)) {
+      lobbyPeers.push(`${name} (antesala)`);
+    }
+  });
+
+  const othersInRoom = activePeers.filter((n) => n.toLowerCase() !== currentUser.toLowerCase());
+  if (inRoom) {
+    connectedMembersBar.textContent = othersInRoom.length
+      ? `Conectados en sala: Tú (${currentUser}) y ${othersInRoom.join(", ")}`
+      : `Conectados en sala: Solo tú (${currentUser})`;
+  } else {
+    connectedMembersBar.textContent = othersInRoom.length
+      ? `En sala ahora: ${othersInRoom.join(", ")} (Tú aún estás en antesala)`
+      : `En sala ahora: Nadie aún (Tú estás en antesala)`;
+  }
+
+  const expected = getExpectedNamedMembers();
+  const pendingList = [...lobbyPeers];
+  expected.forEach((person) => {
+    const isMe = person.toLowerCase() === currentUser.toLowerCase();
+    const isInRoom =
+      (isMe && inRoom) ||
+      activePeers.some((p) => p.toLowerCase() === person.toLowerCase());
+    const alreadyInLobby = pendingList.some((p) => p.toLowerCase().startsWith(person.toLowerCase()));
+    if (!isInRoom && !alreadyInLobby) {
+      if (isMe && !inRoom) {
+        pendingList.unshift(`${person} (en antesala)`);
+      } else {
+        pendingList.push(person);
+      }
+    }
+  });
+
+  pendingMembersBar.textContent = pendingList.length
+    ? `Pendientes por entrar: ${pendingList.join(", ")}`
+    : `Pendientes por entrar: Ninguno`;
+}
+
+function updatePipCamera() {
+  const showPip = Boolean(screenStream && rawCamStream && camEnabled);
+  if (!pipCamBox || !pipCamVideo) return;
+  if (showPip) {
+    pipCamBox.style.display = "block";
+    if (pipCamVideo.srcObject !== rawCamStream) {
+      pipCamVideo.srcObject = rawCamStream;
+    }
+    if (pipCamTag) {
+      pipCamTag.textContent = `${currentUser} (Cámara)`;
+    }
+  } else {
+    pipCamBox.style.display = "none";
+    pipCamVideo.srcObject = null;
+  }
+}
+
+function enableDraggablePip() {
+  if (!pipCamBox) return;
+  let dragging = false;
+  let startX = 0;
+  let startY = 0;
+  let origLeft = 0;
+  let origTop = 0;
+
+  pipCamBox.addEventListener("pointerdown", (e) => {
+    dragging = true;
+    pipCamBox.setPointerCapture(e.pointerId);
+    const rect = pipCamBox.getBoundingClientRect();
+    startX = e.clientX;
+    startY = e.clientY;
+    origLeft = rect.left;
+    origTop = rect.top;
+    pipCamBox.style.left = `${origLeft}px`;
+    pipCamBox.style.top = `${origTop}px`;
+    pipCamBox.style.right = "auto";
+    pipCamBox.style.bottom = "auto";
+  });
+
+  pipCamBox.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const dx = e.clientX - startX;
+    const dy = e.clientY - startY;
+    const maxX = Math.max(8, window.innerWidth - pipCamBox.offsetWidth - 8);
+    const maxY = Math.max(8, window.innerHeight - pipCamBox.offsetHeight - 8);
+    const nextX = Math.min(maxX, Math.max(8, origLeft + dx));
+    const nextY = Math.min(maxY, Math.max(8, origTop + dy));
+    pipCamBox.style.left = `${nextX}px`;
+    pipCamBox.style.top = `${nextY}px`;
+  });
+
+  const stopDrag = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    try {
+      pipCamBox.releasePointerCapture(e.pointerId);
+    } catch (_) {}
+  };
+
+  pipCamBox.addEventListener("pointerup", stopDrag);
+  pipCamBox.addEventListener("pointercancel", stopDrag);
 }
 
 function updateLabels() {
@@ -181,6 +288,7 @@ function updateLabels() {
   } else {
     localLabel.textContent = `${currentUser} (${stageTxt} • En vivo)${blurTxt}${handTxt}`;
   }
+  updatePipCamera();
 }
 
 function updateButtonsUI() {
@@ -190,7 +298,7 @@ function updateButtonsUI() {
   shareScreenBtn.textContent = screenStream ? "🖥️ Dejar de compartir" : "🖥️ Compartir pantalla";
   raiseHandBtn.textContent = handRaised ? "✋ Bajar mano" : "✋ Levantar mano";
   updateLabels();
-  renderPendingMembers();
+  renderParticipantsBars();
 }
 
 function stopBlurLoop() {
@@ -307,9 +415,18 @@ function saveChatHistoryItem(msgObj) {
   } catch (_) {}
 }
 
+function sendOverSocket(eventObj) {
+  if (socket && socket.readyState === WebSocket.OPEN) {
+    try {
+      socket.send(JSON.stringify(eventObj));
+    } catch (_) {}
+  }
+}
+
 function publishRoomEvent(payload) {
   const eventObj = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    clientId,
     room: getActiveRoomCode(),
     sender: currentUser,
     ts: Date.now(),
@@ -330,6 +447,8 @@ function publishRoomEvent(payload) {
       channel.postMessage(eventObj);
     } catch (_) {}
   }
+
+  sendOverSocket(eventObj);
 }
 
 function handleIncomingRoomEvent(ev) {
@@ -338,14 +457,66 @@ function handleIncomingRoomEvent(ev) {
   if (ev.id && seenEventIds.has(ev.id)) return;
   if (ev.id) seenEventIds.add(ev.id);
 
+  if (ev.clientId && ev.clientId !== clientId) {
+    const prev = remotePeers.get(ev.clientId) || {};
+    const nextStatus = ev.status || prev.status || (ev.type === "chat" || ev.type === "reaction" ? "in_room" : "lobby");
+    remotePeers.set(ev.clientId, {
+      clientId: ev.clientId,
+      user: ev.sender || ev.author || prev.user || "Integrante",
+      status: nextStatus,
+      lastSeen: Date.now(),
+    });
+    renderParticipantsBars();
+  }
+
   if (ev.type === "chat") {
     saveChatHistoryItem(ev);
     renderChatItem(ev.author || ev.sender || "Integrante", ev.text || "");
   } else if (ev.type === "reaction") {
     showReaction(ev.emoji || "👍", ev.author || ev.sender || "Integrante");
   } else if (ev.type === "presence") {
-    renderPendingMembers();
+    renderParticipantsBars();
   }
+}
+
+function connectSignalingSocket(roomCode) {
+  if (socketReconnectTimer) {
+    clearTimeout(socketReconnectTimer);
+    socketReconnectTimer = null;
+  }
+  if (socket) {
+    try {
+      socket.onclose = null;
+      socket.close();
+    } catch (_) {}
+    socket = null;
+  }
+
+  const wsUrl = `wss://connect.websocket.in/v3/${encodeURIComponent(`pp_sala_${roomCode}`)}?apiKey=demo`;
+  try {
+    const ws = new WebSocket(wsUrl);
+    socket = ws;
+
+    ws.onopen = () => {
+      publishRoomEvent({
+        type: "presence",
+        status: inRoom ? "in_room" : "lobby",
+      });
+    };
+
+    ws.onmessage = (msgEvent) => {
+      try {
+        const data = JSON.parse(msgEvent.data);
+        handleIncomingRoomEvent(data);
+      } catch (_) {}
+    };
+
+    ws.onclose = () => {
+      if (getActiveRoomCode() === roomCode) {
+        socketReconnectTimer = setTimeout(() => connectSignalingSocket(roomCode), 4000);
+      }
+    };
+  } catch (_) {}
 }
 
 function initRoomSync() {
@@ -355,6 +526,7 @@ function initRoomSync() {
     } catch (_) {}
   }
 
+  remotePeers.clear();
   const roomCode = getActiveRoomCode();
   chatMessages.innerHTML = "";
   try {
@@ -380,11 +552,12 @@ function initRoomSync() {
         handleIncomingRoomEvent(JSON.parse(e.newValue));
       } catch (_) {}
     } else if (e.key === getPresenceMapKey()) {
-      renderPendingMembers();
+      renderParticipantsBars();
     }
   });
 
-  writePresenceStatus(inRoom ? "in_room" : "lobby");
+  connectSignalingSocket(roomCode);
+  writeLocalPresenceStatus(inRoom ? "in_room" : "lobby");
   publishRoomEvent({ type: "presence", status: inRoom ? "in_room" : "lobby" });
 }
 
@@ -453,8 +626,7 @@ joinBtn.addEventListener("click", async () => {
   const code = getActiveRoomCode();
   roomInput.value = code;
   inRoom = true;
-  initRoomSync();
-  writePresenceStatus("in_room");
+  writeLocalPresenceStatus("in_room");
   publishRoomEvent({ type: "presence", status: "in_room" });
   if (camEnabled || micEnabled) {
     try {
@@ -637,14 +809,20 @@ hangupBtn.addEventListener("click", async () => {
   micEnabled = false;
   handRaised = false;
   inRoom = false;
-  writePresenceStatus("left");
+  writeLocalPresenceStatus("left");
   publishRoomEvent({ type: "presence", status: "left" });
   updateButtonsUI();
   localLabel.textContent = "Llamada finalizada (Desconectado)";
   await enviarMinutaAlEquipo();
 });
 
+enableDraggablePip();
 syncEmailsDisplay();
 initRoomSync();
 updateButtonsUI();
-setInterval(renderPendingMembers, 10000);
+
+setInterval(() => {
+  writeLocalPresenceStatus(inRoom ? "in_room" : "lobby");
+  publishRoomEvent({ type: "presence", status: inRoom ? "in_room" : "lobby" });
+  renderParticipantsBars();
+}, 8000);

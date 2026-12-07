@@ -8,6 +8,45 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=Poppins:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
+  <style>
+    .pp-pip-cam {
+      position: fixed;
+      right: 22px;
+      bottom: 92px;
+      width: 210px;
+      aspect-ratio: 16 / 9;
+      background: #090d10;
+      border: 2px solid #10f5d2;
+      border-radius: 12px;
+      overflow: hidden;
+      z-index: 9999;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+      cursor: grab;
+      user-select: none;
+      touch-action: none;
+    }
+    .pp-pip-cam:active {
+      cursor: grabbing;
+    }
+    .pp-pip-cam video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .pp-pip-tag {
+      position: absolute;
+      left: 6px;
+      bottom: 6px;
+      background: rgba(5, 8, 10, 0.85);
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 6px;
+      pointer-events: none;
+    }
+  </style>
 </head>
 <body>
   <main class="pp-call-shell">
@@ -20,7 +59,8 @@
           Marca: <strong id="brandNameLabel">PERFECT POINT</strong> •
           Correos del equipo: <span id="teamEmailsLabel">Sin configurar</span>
         </p>
-        <p class="pp-submeta" id="pendingMembersBar">Pendientes por entrar: Cargando...</p>
+        <p class="pp-submeta" id="connectedMembersBar">Conectados en sala: Solo tú</p>
+        <p class="pp-submeta" id="pendingMembersBar">Pendientes por entrar: Ninguno</p>
       </div>
       <div class="pp-room-controls">
         <input id="roomInput" type="text" placeholder="Código de sala (ej. PP-EQUIPO-INTERNO)" />
@@ -55,6 +95,11 @@
           <canvas id="blurCanvas" style="display:none;"></canvas>
           <div id="reactionBanner" class="pp-reaction-banner" style="display:none;"></div>
           <div class="pp-video-label" id="localLabel">Tú (Antesala • Cámara y micrófono apagados)</div>
+        </div>
+
+        <div id="pipCamBox" class="pp-pip-cam" style="display:none;" title="Arrastra para mover tu cámara">
+          <video id="pipCamVideo" autoplay playsinline muted></video>
+          <div class="pp-pip-tag" id="pipCamTag">Tu cámara</div>
         </div>
 
         <div class="pp-emoji-bar">
